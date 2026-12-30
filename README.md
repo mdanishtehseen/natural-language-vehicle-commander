@@ -1,210 +1,128 @@
-# 🚗 Natural Language Vehicle Commander (NLVC)
+# Natural Language Vehicle Commander (NLVC)
 
-> Control a simulated vehicle using plain English — powered by a locally hosted LLM and the CARLA simulator.
+Drive a simulated car by typing plain English. A locally hosted LLM turns each command into structured JSON, and a control loop applies it to a vehicle in the [CARLA](https://carla.org/) simulator.
 
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white)
 ![CARLA](https://img.shields.io/badge/CARLA-0.9.14+-orange)
 ![Ollama](https://img.shields.io/badge/LLM-Ollama%20%7C%20Llama3-purple)
-![Gradio](https://img.shields.io/badge/UI-Gradio-yellow)
+![Gradio](https://img.shields.io/badge/UI-Gradio%206-yellow)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
----
+The LLM runs through Ollama on your own machine, so there are no API keys and commands are not sent to a cloud service.
 
-## 📌 Overview
-
-NLVC is an intelligent middleware layer that bridges the gap between **conversational language** and **real-time vehicle physics**. Type a command like _"slow down and turn left"_ — and watch the simulated car execute it.
-
-The system uses a locally hosted LLM (via Ollama) to parse free-form English into a structured JSON control schema, which is then translated into `carla.VehicleControl()` parameters applied in real time.
-
-This project is fully **privacy-preserving** — no API keys, no cloud calls. Everything runs on your local machine.
-
----
-
-## 💡 How It Works
+## How it works
 
 ```
-User: "Hit the brakes right now!"
-  → LLM:  {"intent": "stop", "speed_target": 0, "urgency": "immediate"}
-  → Car:  carla.VehicleControl(brake=1.0, throttle=0.0)  ✅
-
-User: "Turn left slowly"
-  → LLM:  {"intent": "turn_left", "speed_target": 10, "urgency": "normal"}
-  → Car:  carla.VehicleControl(throttle=0.08, steer=-0.3)  ✅
+"Turn left slowly"
+      │
+      ▼
+llm_parser.py        Llama 3 returns {"intent": "turn_left", "speed_target": 10, "urgency": "normal"}
+      │              and the parser validates it
+      ▼
+vehicle_control.py   5 Hz background loop maps the intent to throttle=0.067, steer=-0.3, brake=0.0
+      │
+      ▼
+carla_client.py      Applies carla.VehicleControl to the car and streams camera frames back
+      │
+      ▼
+app.py               Gradio page with the live camera feed, command chat, speed and position
 ```
 
----
+The control loop runs in its own thread and keeps applying the latest intent, so the car keeps moving while the LLM works on the next command.
 
-## 🏗️ System Architecture
+## Commands
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                     Gradio Web UI                        │
-│   [ Live Camera Feed ]     [ Command Chatbox ]           │
-└────────────────┬────────────────────────┬────────────────┘
-                 │                        │
-        Camera Frame Queue        User Text Input
-                 │                        │
-                 │             ┌──────────▼──────────┐
-                 │             │   LLM Inference      │
-                 │             │  (Ollama / Llama3)   │
-                 │             │  → JSON Intent       │
-                 │             └──────────┬──────────┘
-                 │                        │
-        ┌────────▼────────────────────────▼────────┐
-        │           CARLA Control Loop              │
-        │   carla.VehicleControl(throttle, steer,   │
-        │                        brake)             │
-        └───────────────────────────────────────────┘
-```
+The LLM must answer with one JSON object:
 
-### Components
-
-| Thread | Responsibility |
+| Field | Values |
 |---|---|
-| **Gradio UI** | Renders live camera feed, accepts user commands, displays command history |
-| **LLM Inference** | Injects user input into system prompt, queries Ollama, validates JSON response |
-| **CARLA Control Loop** | Reads parsed JSON state, applies vehicle control parameters in real time |
+| `intent` | `drive`, `stop`, `turn_left`, `turn_right`, `reverse`, `unknown` |
+| `speed_target` | Integer from 0 to 120 (km/h) |
+| `urgency` | `normal` or `immediate` |
 
----
+Each intent maps to a fixed control action:
 
-## 🛠️ Tech Stack
+| Example | Parsed intent | Action |
+|---|---|---|
+| "Drive forward at 40 km/h" | `drive`, 40 | Throttle 0.267, no steering |
+| "Turn left slowly" | `turn_left`, 10 | Throttle 0.067, steer -0.3 |
+| "Turn right and speed up to 60" | `turn_right`, 60 | Throttle 0.4, steer +0.3 |
+| "Go in reverse" | `reverse`, 10 | Throttle 0.067 in reverse gear |
+| "Stop the car" | `stop`, normal | Brake 0.5 |
+| "Hit the brakes right now!" | `stop`, immediate | Brake 1.0 |
+| "Fly to the moon" | `unknown` | Throttle, steering and brake all released, so the car coasts |
 
-| Layer | Technology |
+The parsed intents above are the expected output. The LLM's answer can vary between runs.
+
+## When something goes wrong
+
+| Problem | Behavior |
 |---|---|
-| Simulation | [CARLA Simulator](https://carla.org/) 0.9.14+ |
-| LLM Backend | [Ollama](https://ollama.com/) serving `llama3:8b` or `mistral` |
-| UI Framework | [Gradio](https://gradio.app/) (`gr.Blocks`) |
-| Language | Python 3.10+ |
-| Version Control | Git (feature-branch workflow) |
+| The LLM returns invalid JSON or values outside the schema | Full brake |
+| Ollama is offline or takes longer than 120 s | Full brake |
+| CARLA is not reachable within 10 s | The page shows a connection error |
+| You disconnect or close the app | The car brakes, then the car and camera are removed from CARLA |
 
----
+## Setup
 
-## 📁 Project Structure
+You need:
+
+- Python 3.10 or newer, in a version supported by your CARLA release
+- [CARLA](https://github.com/carla-simulator/carla/releases) 0.9.14 or newer
+- [Ollama](https://ollama.com)
+- A GPU with enough memory to run CARLA and an 8B model at the same time
+
+```bash
+git clone https://github.com/mdanishtehseen/natural-language-vehicle-commander.git
+cd natural-language-vehicle-commander
+
+python -m venv venv
+source venv/bin/activate        # Linux
+venv\Scripts\activate           # Windows
+
+pip install -r requirements.txt
+ollama pull llama3:8b
+```
+
+The CARLA Python API is not in `requirements.txt` because its version must match your simulator. Install it from the `PythonAPI/carla/dist` folder of your CARLA download.
+
+## Run
+
+1. Start CARLA with `./CarlaUE4.sh` (Linux) or `CarlaUE4.exe` (Windows). NLVC connects to `localhost:2000`.
+2. Make sure Ollama is running (`ollama serve`).
+3. Start the app with `python app.py`.
+4. Open `http://localhost:7860`, click **Connect**, and type a command.
+
+The first command can take a minute or more while Ollama loads the model. The app listens on all network interfaces, so other devices on your network can open it too.
+
+To test the parser without CARLA, run `python engine/llm_parser.py`.
+
+## Project structure
 
 ```
 natural-language-vehicle-commander/
-├── app.py                  # Gradio entry point and UI layout
+├── app.py                   # Gradio interface
 ├── engine/
-│   ├── __init__.py
-│   ├── llm_parser.py       # Ollama HTTP requests & JSON validation
-│   ├── carla_client.py     # CARLA client, vehicle spawn, sensor setup
-│   └── vehicle_control.py  # Maps JSON intents → VehicleControl params
+│   ├── llm_parser.py        # Ollama requests and JSON validation
+│   ├── vehicle_control.py   # Intent-to-control mapping and control loop
+│   └── carla_client.py      # Connection, vehicle, camera and cleanup
 ├── prompts/
-│   └── system_prompt.txt   # Few-shot prompt engineering
-├── assets/                 # Architecture diagrams, demo GIFs
-├── requirements.txt
-├── .gitignore
-└── README.md
+│   └── system_prompt.txt    # Output rules and few-shot examples
+└── requirements.txt
 ```
 
----
+## Limitations
 
-## ⚙️ Prerequisites
+- **Speed is approximate.** `speed_target` sets a fixed throttle, with no feedback from the car's real speed, so the car may settle above or below the target.
+- **Turns are not navigation.** The car keeps steering until the next command. It does not follow lanes, stop at junctions or avoid obstacles.
+- **One command, one action.** Each command produces a single intent, so "turn left, then stop" is not carried out as two steps.
 
-Before running NLVC, ensure the following are installed and running:
+## Status
 
-1. **CARLA Simulator** — Download from the [official releases](https://github.com/carla-simulator/carla/releases). Launch the server:
-   ```bash
-   ./CarlaUE4.sh    # Linux
-   CarlaUE4.exe     # Windows
-   ```
+Implemented: command parsing, vehicle control, camera feed and web interface.
 
-2. **Ollama** — Install from [ollama.com](https://ollama.com), then pull a model:
-   ```bash
-   ollama pull llama3:8b
-   ```
+Next: closed-loop speed control, automated tests and a demo recording.
 
-3. **Python 3.10+** with a virtual environment.
-
-> 💡 **Hardware Note:** A GPU with high VRAM (e.g., RTX 3090 24GB) is recommended to hold LLM weights in memory while simultaneously rendering the CARLA environment without bottlenecking.
-
----
-
-## 🚀 Installation & Setup
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/YOUR_USERNAME/natural-language-vehicle-commander.git
-cd natural-language-vehicle-commander
-
-# 2. Create and activate a virtual environment
-python -m venv venv
-source venv/bin/activate        # Linux/macOS
-venv\Scripts\activate           # Windows
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Ensure CARLA is running (localhost:2000) and Ollama is serving
-
-# 5. Launch the app
-python app.py
-```
-
-Open your browser at `http://localhost:7860` to access the Gradio interface.
-
----
-
-## 💬 Supported Commands (Examples)
-
-| Natural Language Input | Parsed Intent | Action |
-|---|---|---|
-| `"Drive forward at 30 km/h"` | `drive, 30` | Throttle applied |
-| `"Hit the brakes right now!"` | `stop, urgency=immediate` | Full brake |
-| `"Turn left slowly"` | `turn_left, speed=10` | Steer + low throttle |
-| `"Speed up to 60"` | `drive, 60` | Gradual throttle increase |
-| `"Stop the car"` | `stop, speed=0` | Brake applied |
-
----
-
-## 🧠 Prompt Engineering
-
-The LLM is constrained via a structured system prompt to **always** return a valid JSON object — never conversational text.
-
-```
-You are a vehicle command translation engine.
-Extract the driving intent and output ONLY valid JSON:
-{
-  "intent": string,       // "drive" | "stop" | "turn_left" | "turn_right"
-  "speed_target": integer, // target speed in km/h
-  "urgency": string       // "normal" | "immediate"
-}
-```
-
-Ambiguous or unrecognized commands map to `"intent": "unknown"`, keeping the vehicle in its current safe state.
-
----
-
-## 🛡️ Error Handling
-
-| Scenario | Behavior |
-|---|---|
-| Malformed JSON from LLM | Caught by `JSONDecodeError` → safe brake applied |
-| CARLA server offline | `timeout=10s` → UI displays reconnection instructions |
-| Ambiguous/gibberish input | LLM returns `"intent": "unknown"` → vehicle holds state |
-
----
-
-## 🗺️ Development Milestones
-
-- [x] **Milestone 1** — Spawn vehicle, attach RGB camera, save frame to disk
-- [ ] **Milestone 2** — Finalize system prompt, validate consistent JSON output from Ollama
-- [ ] **Milestone 3** — Connect JSON parser to `vehicle_control.py` (text → movement)
-- [ ] **Milestone 4** — Wrap async camera feed + text input into Gradio UI
-- [ ] **Milestone 5** — Record demo GIF, finalize README, publish to GitHub
-
----
-
-## 🤝 Contributing
-
-Pull requests are welcome. For major changes, please open an issue first to discuss what you'd like to change.
-
----
-
-## 📄 License
+## License
 
 [MIT](LICENSE)
-
----
-
-<p align="center">Built with 🧠 LLMs + 🚗 CARLA + ☕ too much caffeine</p>
